@@ -25,18 +25,51 @@ type ItemInfo = {
 
 dotenv.config();
 
+// Douban intermittently answers GitHub-hosted runners with 403 (anti-bot /
+// rate limiting), which used to fail the whole scheduled run and mail a
+// failure notice even though the next run 6 hours later succeeded. Send a
+// browser-like User-Agent (rss-parser sends none by default), retry
+// transient failures with backoff, and if Douban still refuses, warn and
+// skip this run instead of exiting 1 -- the RSS items are still there for
+// the next scheduled run. Non-transient errors still fail the run.
+const TRANSIENT = /Status code (403|408|429|5\d\d)|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timed out/i;
+
 export async function fetchRSSFeeds(): Promise<RSSFeedItem[]> {
   const DOUBAN_USER_ID = process.env.DOUBAN_USER_ID;
-  const parser = new Parser();
-  try {
-    const feeds = await parser.parseURL(
-      `https://www.douban.com/feed/people/${DOUBAN_USER_ID}/interests`
-    );
-    return feeds.items;
-  } catch (error) {
-    consola.error('Failed to parse RSS url: ', error);
-    process.exit(1);
+  const parser = new Parser({
+    timeout: 15000,
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'application/rss+xml, application/xml;q=0.9, */*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
+  });
+  const url = `https://www.douban.com/feed/people/${DOUBAN_USER_ID}/interests`;
+  const delays = [0, 5000, 15000, 45000];
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    if (delays[attempt]) {
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+    }
+    try {
+      const feeds = await parser.parseURL(url);
+      return feeds.items;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!TRANSIENT.test(message)) {
+        consola.error('Failed to parse RSS url: ', error);
+        process.exit(1);
+      }
+      consola.warn(
+        `Douban RSS attempt ${attempt + 1}/${delays.length} failed (${message})`
+      );
+    }
   }
+  // GitHub Actions annotation, visible on the run without failing it.
+  console.log(
+    '::warning title=Douban RSS unavailable::Transient Douban error after retries; skipping this run, next scheduled run will retry.'
+  );
+  return [];
 }
 
 /**
