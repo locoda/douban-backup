@@ -90,6 +90,14 @@ async function insertToNeodb(item: FeedItem): Promise<void> {
           // 标记状态不一样，所以更新标记
           consola.info('Item status changed, going to update: ', `${neodbItem.title}[${item.link}]`);
           await markItem(neodbItem, item);
+        } else if (
+          item.status === 'complete' &&
+          Date.parse(item.time) > Date.parse(mark.created_time)
+        ) {
+          // 同为已读完但豆瓣标记时间更新：重读/重看，补一条新的标记历史。
+          // 写完后 NeoDB 的 created_time 等于 RSS 时间，下一轮不会重复写。
+          consola.info('Item completed again, going to add a new mark: ', `${neodbItem.title}[${item.link}]`);
+          await markItem(neodbItem, item);
         }
       } catch (error: any) {
         consola.error('Query item\'s mark with error code: ', error.code);
